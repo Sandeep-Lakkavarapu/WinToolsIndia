@@ -1,0 +1,77 @@
+name: Test website
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Check JavaScript syntax
+        run: node --check script.js
+
+      - name: Check HTML and local references
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import unquote, urlparse
+
+          root = Path.cwd()
+          page = root / "index.html"
+
+          class SiteChecker(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.ids = set()
+                  self.references = []
+                  self.errors = []
+
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  element_id = attrs.get("id")
+                  if element_id:
+                      if element_id in self.ids:
+                          self.errors.append(f"Duplicate id: {element_id}")
+                      self.ids.add(element_id)
+
+                  for attr in ("href", "src"):
+                      value = attrs.get(attr)
+                      if value:
+                          self.references.append((tag, attr, value))
+
+          if not page.is_file():
+              raise SystemExit("Missing index.html")
+
+          checker = SiteChecker()
+          checker.feed(page.read_text(encoding="utf-8"))
+
+          for tag, attr, value in checker.references:
+              url = urlparse(value)
+              if url.scheme or url.netloc:
+                  continue
+
+              if not url.path:
+                  if url.fragment and unquote(url.fragment) not in checker.ids:
+                      checker.errors.append(f"Broken page anchor: {value}")
+                  continue
+
+              target = root / unquote(url.path)
+              if not target.is_file():
+                  checker.errors.append(f"Missing local file for {tag} {attr}: {value}")
+
+          if checker.errors:
+              raise SystemExit("\n".join(checker.errors))
+
+          print(f"Validated {page.name} and {len(checker.references)} local/external references.")
+          PY
